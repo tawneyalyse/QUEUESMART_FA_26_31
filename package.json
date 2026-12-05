@@ -11,14 +11,23 @@
     "bcrypt": "^5.1.1",
     "express": "^4.21.2",
     "express-session": "^1.18.1",
-    "mysql2": "^3.14.0",
-    "sqlite3": "^5.1.7"
+    "mysql2": "^3.14.0"
   },
   "devDependencies": {
     "jest": "^30.0.0",
     "supertest": "^7.1.1"
   },
   "jest": {
-    "testEnvironment": "node"
+    "testEnvironment": "node",
+    "collectCoverageFrom": [
+      "auth.js",
+      "database.js",
+      "history.js",
+      "notifications.js",
+      "queue.js",
+      "reports.js",
+      "server.js",
+      "waitTime.js"
+    ]
   }
 }

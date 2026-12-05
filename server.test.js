@@ -2,6 +2,7 @@
 process.env.NODE_ENV = "test";
 
 jest.mock("./database", () => ({
+  bcrypt: {compare: jest.fn().mockResolvedValue(true)},
   db: {
     execute: jest.fn()
   }
@@ -28,6 +29,7 @@ const createdService = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  db.execute.mockReset();
   db.execute.mockResolvedValue([[], []]);
 });
 
@@ -120,10 +122,16 @@ describe("Service validation", () => {
 });
 
 describe("Service API", () => {
+  let admin;
+  beforeEach(async () => {
+    admin = request.agent(app);
+    db.execute.mockResolvedValueOnce([[{user_id:1,email:"admin@example.com",role:"Administrator",password:"hash"}]]);
+    await admin.post("/api/login").send({email:"admin@example.com",password:"demo-password"}).expect(200);
+  });
   test("lists services", async () => {
     db.execute.mockResolvedValueOnce([[createdService], []]);
 
-    const response = await request(app).get("/api/services");
+    const response = await admin.get("/api/services");
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual([createdService]);
@@ -132,7 +140,7 @@ describe("Service API", () => {
   test("handles errors when listing services", async () => {
     db.execute.mockRejectedValueOnce(new Error("Database error"));
 
-    const response = await request(app).get("/api/services");
+    const response = await admin.get("/api/services");
 
     expect(response.status).toBe(500);
     expect(response.body.message).toBe("Could not retrieve services.");
@@ -143,7 +151,7 @@ describe("Service API", () => {
       .mockResolvedValueOnce([{ insertId: 1 }, []])
       .mockResolvedValueOnce([[createdService], []]);
 
-    const response = await request(app)
+    const response = await admin
       .post("/api/services")
       .send(validService);
 
@@ -152,7 +160,7 @@ describe("Service API", () => {
   });
 
   test("rejects invalid service data", async () => {
-    const response = await request(app)
+    const response = await admin
       .post("/api/services")
       .send({
         serviceName: "",
@@ -170,7 +178,7 @@ describe("Service API", () => {
     error.code = "ER_DUP_ENTRY";
     db.execute.mockRejectedValueOnce(error);
 
-    const response = await request(app)
+    const response = await admin
       .post("/api/services")
       .send(validService);
 
@@ -180,7 +188,7 @@ describe("Service API", () => {
   test("handles errors when creating a service", async () => {
     db.execute.mockRejectedValueOnce(new Error("Database error"));
 
-    const response = await request(app)
+    const response = await admin
       .post("/api/services")
       .send(validService);
 
@@ -200,7 +208,7 @@ describe("Service API", () => {
       .mockResolvedValueOnce([{ affectedRows: 1 }, []])
       .mockResolvedValueOnce([[updatedService], []]);
 
-    const response = await request(app)
+    const response = await admin
       .put("/api/services/1")
       .send({
         ...validService,
@@ -214,7 +222,7 @@ describe("Service API", () => {
   });
 
   test("rejects an invalid service ID", async () => {
-    const response = await request(app)
+    const response = await admin
       .put("/api/services/abc")
       .send(validService);
 
@@ -227,7 +235,7 @@ describe("Service API", () => {
       .mockResolvedValueOnce([{ affectedRows: 0 }, []])
       .mockResolvedValueOnce([[], []]);
 
-    const response = await request(app)
+    const response = await admin
       .put("/api/services/999")
       .send(validService);
 
@@ -239,7 +247,7 @@ describe("Service API", () => {
     error.code = "ER_DUP_ENTRY";
     db.execute.mockRejectedValueOnce(error);
 
-    const response = await request(app)
+    const response = await admin
       .put("/api/services/1")
       .send(validService);
 
@@ -249,7 +257,7 @@ describe("Service API", () => {
   test("handles database errors when updating a service", async () => {
     db.execute.mockRejectedValueOnce(new Error("Database error"));
 
-    const response = await request(app)
+    const response = await admin
       .put("/api/services/1")
       .send(validService);
 
@@ -257,7 +265,7 @@ describe("Service API", () => {
   });
 
   test("rejects invalid data when updating a service", async () => {
-    const response = await request(app)
+    const response = await admin
       .put("/api/services/1")
       .send({
         serviceName: "",

@@ -139,20 +139,18 @@ async function addNotification(userId, type, message, connection = db) {
   );
 }
 
-async function updateAlmostReady(service, queue, connection = db) {
+async function notifyIfReady(service, entry, position, connection) {
+  if (estimateWait(position, service.expected_duration) > 5) return;
+  // A stable message scoped to the visit keeps retries from sending a second alert.
+  await addNotification(entry.user_id, "almost_ready",
+    `Your estimated wait for ${service.service_name} is five minutes or less (visit #${entry.entry_id}).`,
+    connection);
+}
+
+async function updateAlmostReady(service, queue, connection) {
   const waiting = await getWaiting(queue.queue_id, connection);
-
-  for (let i = 0; i < waiting.length; i++) {
-    const position = i + 1;
-
-    if (position <= 2) {
-      await addNotification(
-        waiting[i].user_id,
-        "almost_ready",
-        `${service.service_name}: position ${position}, estimated wait ${estimateWait(position, service.expected_duration)} minutes. You are almost ready.`,
-        connection
-      );
-    }
+  for (const [index, entry] of waiting.entries()) {
+    await notifyIfReady(service, entry, index + 1, connection);
   }
 }
 
@@ -325,6 +323,8 @@ router.post("/queues/join", async (req, res) => {
       `You joined ${service.service_name}. Position: ${position}. Estimated wait: ${estimateWait(position, service.expected_duration)} minutes.`,
       connection
     );
+
+    await notifyIfReady(service, { user_id: userId, entry_id: result.insertId }, position, connection);
 
     const [entries] = await connection.execute(
       "SELECT join_time FROM QueueEntry WHERE entry_id = ?",
