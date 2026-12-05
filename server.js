@@ -25,7 +25,11 @@ app.use(
   })
 );
 
-app.use(express.static(__dirname));
+const publicFiles = new Set(require("fs").readdirSync(__dirname)
+  .filter(file => file.endsWith(".html") || ["shared.css", "app.js", "admin.js", "queue-page.js", "admin-queue.js"].includes(file)));
+app.get("/", (req, res) => res.sendFile(__dirname + "/index.html"));
+app.get("/:file", (req, res, next) => publicFiles.has(req.params.file)
+  ? res.sendFile(__dirname + "/" + req.params.file) : next());
 
 function requireAuth(req, res, next) {
   if (!req.session || !req.session.user) {
@@ -60,6 +64,23 @@ app.locals.requireAuth = requireAuth;
 app.locals.requireAdmin = requireAdmin;
 
 app.use("/api", authRoutes);
+app.get("/api/reports", requireAdmin, require("./reports").sendReport);
+function ownEmail(req, res, next) {
+  const email = req.params.email || req.body?.userEmail || req.query.userEmail;
+  if (email && (typeof email !== "string" || email.trim().toLowerCase() !== req.session.user.email)) {
+    return res.status(403).json({message: "This account belongs to another user."});
+  }
+  next();
+}
+app.use(["/api/queues", "/api/history", "/api/notifications"], requireAuth);
+app.get(["/api/history/:email", "/api/notifications/:email", "/api/queues/user/:email"], ownEmail);
+app.patch("/api/notifications/user/:email/read-all", ownEmail);
+app.post("/api/queues/join", ownEmail);
+app.delete("/api/queues/:serviceId/leave", ownEmail);
+app.get("/api/queues/:serviceId/wait-time", ownEmail);
+app.get("/api/queues/:serviceId", (req,res,next) => req.params.serviceId === "services" ? next() : requireAdmin(req,res,next));
+app.post(["/api/history", "/api/notifications"], requireAdmin);
+app.patch(["/api/history/:id", "/api/notifications/:id/read"], requireAdmin);
 app.use("/api", notificationRoutes);
 app.use("/api", historyRoutes);
 app.use("/api", queueRoutes);
@@ -166,7 +187,7 @@ app.get("/api/services", async (req, res) => {
   }
 });
 
-app.post("/api/services", async (req, res) => {
+app.post("/api/services", requireAdmin, async (req, res) => {
   const errors = validateService(req.body);
 
   if (errors.length > 0) {
@@ -206,7 +227,7 @@ app.post("/api/services", async (req, res) => {
   }
 });
 
-app.put("/api/services/:id", async (req, res) => {
+app.put("/api/services/:id", requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
 
   if (!Number.isInteger(id) || id < 1) {
@@ -290,25 +311,6 @@ app.get("/api/health", async (req, res) => {
     });
   }
 });
-
-if (process.env.NODE_ENV === "test") {
-  app.delete("/api/test/reset", async (req, res) => {
-    try {
-      await db.execute("DELETE FROM QueueEntry");
-      await db.execute("DELETE FROM Queue");
-      await db.execute("DELETE FROM History");
-      await db.execute("DELETE FROM Notification");
-      await db.execute("DELETE FROM Service");
-
-      return res.sendStatus(204);
-    } catch (error) {
-      return res.status(500).json({
-        success: false,
-        message: "Could not reset test data."
-      });
-    }
-  });
-}
 
 if (require.main === module) {
   app.listen(PORT, () => {

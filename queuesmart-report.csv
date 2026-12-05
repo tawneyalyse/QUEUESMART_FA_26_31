@@ -1,0 +1,9 @@
+"Total visits","Distinct customers served","Visits served","Average wait (minutes)"
+"5","3","4","4.5"
+
+"Customer","Name","Service","Description","Visit ID","Joined","Closed","Outcome","Minutes until called"
+"ali@example.test","Ali","Demo Advising","Course planning, registration and transfer questions","1","2026-12-05T02:00:16.000Z","2026-12-05T02:06:16.000Z","served","6.0000"
+"jess@example.test","Jess","Demo Advising","Course planning, registration and transfer questions","3","2026-12-05T02:00:16.000Z","2026-12-05T02:06:16.000Z","served","6.0000"
+"jess@example.test","Jess","Demo Advising","Course planning, registration and transfer questions","4","2026-12-05T02:06:16.000Z","2026-12-05T02:06:16.000Z","left",""
+"jess@example.test","Jess","Demo Advising","Course planning, registration and transfer questions","5","2026-12-05T02:06:18.000Z","2026-12-05T02:06:18.000Z","served","0.0000"
+"sam@example.test","Sam","Demo Advising","Course planning, registration and transfer questions","2","2026-12-05T02:00:16.000Z","2026-12-05T02:06:16.000Z","served","6.0000"

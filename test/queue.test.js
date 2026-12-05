@@ -1,6 +1,7 @@
 jest.mock("../database", () => ({
   db: {
-    execute: jest.fn()
+    execute: jest.fn(),
+    getConnection: jest.fn()
   }
 }));
 
@@ -13,7 +14,18 @@ const queueRoutes = require("../queue");
 
 const app = express();
 app.use(express.json());
+// Test-only session injection; production sessions come from express-session.
+app.use((req, res, next) => {
+  const role = req.headers["x-test-role"];
+  if (role !== "anonymous") req.session = { user: { role: role || "Administrator" } };
+  next();
+});
 app.use("/api", queueRoutes);
+
+const connection = {
+  execute: jest.fn(), beginTransaction: jest.fn(), commit: jest.fn(),
+  rollback: jest.fn(), release: jest.fn()
+};
 
 const service = {
   service_id: 1,
@@ -29,6 +41,14 @@ const queue = {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  db.getConnection.mockResolvedValue(connection);
+  connection.beginTransaction.mockResolvedValue();
+  connection.commit.mockResolvedValue();
+  connection.rollback.mockResolvedValue();
+  connection.execute.mockImplementation((sql, params) => {
+    if (sql === "SELECT service_id FROM Service WHERE service_id = ? FOR UPDATE") return Promise.resolve([[{service_id: 1}]]);
+    return db.execute(sql, params);
+  });
   db.execute.mockRejectedValue(new Error("Unexpected database query: add an explicit fixture"));
 });
 
@@ -93,6 +113,8 @@ describe("Queue routes", () => {
       .mockResolvedValueOnce([{ affectedRows: 1 }])
       .mockResolvedValueOnce([[]])
       .mockResolvedValueOnce([{ insertId: 30 }])
+      .mockResolvedValueOnce([[]])
+      .mockResolvedValueOnce([{insertId:31}])
       .mockResolvedValueOnce([[{ join_time: "2026-11-06 12:00:00" }]]);
 
     const response = await request(app)
@@ -260,19 +282,19 @@ describe("Queue lifecycle and database interactions", () => {
 
   test("does not insert an identical notification already returned by the database", async () => {
     results([service], [{user_id:5}], [queue], [], [], {insertId:20},
-      {affectedRows:1}, [{notification_id:30}], [{join_time:"2026-11-06 12:00:00"}]);
+      {affectedRows:1}, [{notification_id:30}], [{notification_id:31}], [{join_time:"2026-11-06 12:00:00"}]);
     const response = await request(app).post("/api/queues/join").send({userEmail:"test@example.com",serviceId:1});
     expect(response.status).toBe(201);
     expect(db.execute.mock.calls.some(([sql]) => sql.includes("INSERT INTO Notification"))).toBe(false);
   });
 
-  test.each(["leave","next"])("%s compacts positions, updates history, and alerts only the first two remaining users", async action => {
+  test.each(["leave","next"])("%s compacts positions, updates history, and alerts only users with at most five minutes remaining", async action => {
     const remainingBefore = [waiting(2,2),waiting(3,3),waiting(4,4)];
     const remainingAfter = [waiting(2,1),waiting(3,2),waiting(4,3)];
     results([service], [queue], action === "leave" ? [{entry_id:1,user_id:101}] : [waiting(1,1),...remainingBefore],
       {affectedRows:1}, {affectedRows:1}, remainingBefore,
       {affectedRows:1}, {affectedRows:1}, {affectedRows:1}, remainingAfter,
-      [], {insertId:1}, [], {insertId:2}, remainingAfter);
+      [], {insertId:1}, remainingAfter);
     const response = action === "leave"
       ? await request(app).delete("/api/queues/advising/leave").send({userEmail:"STUDENT1@example.com"})
       : await request(app).post("/api/queues/advising/next");
@@ -284,9 +306,9 @@ describe("Queue lifecycle and database interactions", () => {
     expectSql("UPDATE QueueEntry SET position", [2,3]);
     expectSql("UPDATE QueueEntry SET position", [3,4]);
     const inserts = db.execute.mock.calls.filter(([sql]) => sql.includes("INSERT INTO Notification"));
-    expect(inserts.map(([,params]) => params.slice(0,2))).toEqual([[102,"almost_ready"],[103,"almost_ready"]]);
-    expect(inserts[0][1][2]).toContain("position 1, estimated wait 0 minutes");
-    expect(inserts[1][1][2]).toContain("position 2, estimated wait 10 minutes");
+    expect(inserts.map(([,params]) => params.slice(0,2))).toEqual([[102,"almost_ready"]]);
+    expect(inserts[0][1][2]).toContain("visit #2");
+
     if (action === "next") expect(response.body.served).toEqual({id:1,userEmail:"student1@example.com",serviceId:1});
     else expectSql("AND uc.email = ?", [1,"student1@example.com"]);
   });
@@ -373,6 +395,64 @@ describe("Queue validation and failure responses", () => {
     const response = await request(app).post("/api/queues/join").send({userEmail:"test@example.com",serviceId:1});
     expect(response.status).toBe(500);
     expect(db.execute.mock.calls.some(([sql])=>sql.includes("INSERT INTO Notification"))).toBe(false);
-    // Current main is not transactional: this test does NOT claim rollback.
+    expect(connection.rollback).toHaveBeenCalledTimes(1);
+    expect(connection.commit).not.toHaveBeenCalled();
+    expect(connection.release).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe("Queue transaction and authorization regressions", () => {
+  test.each([["anonymous", 401], ["User", 403]])("blocks %s serving without SQL", async (role, status) => {
+    const r = await request(app).post("/api/queues/1/next").set("x-test-role", role);
+    expect(r.status).toBe(status);
+    expect(db.getConnection).not.toHaveBeenCalled();
+    expect(db.execute).not.toHaveBeenCalled();
+  });
+  test("commits a complete join and holds service/user locks on its connection", async () => {
+    results([service], [{user_id:5}], [queue], [], [], {insertId:20},
+      {affectedRows:1}, [], {insertId:30}, [], {insertId:31}, [{join_time:"2026-11-06"}]);
+    const r = await request(app).post("/api/queues/join").send({userEmail:"test@example.com",serviceId:1});
+    expect(r.status).toBe(201);
+    expect(connection.beginTransaction).toHaveBeenCalledTimes(1);
+    expect(connection.execute).toHaveBeenCalledWith("SELECT * FROM Service WHERE service_id = ? FOR UPDATE", [1]);
+    expect(connection.execute).toHaveBeenCalledWith("SELECT user_id FROM UserCredentials WHERE email = ? FOR UPDATE", ["test@example.com"]);
+    expect(connection.commit).toHaveBeenCalledTimes(1);
+    expect(connection.rollback).not.toHaveBeenCalled();
+    expect(connection.release).toHaveBeenCalledTimes(1);
+  });
+  test("rolls back a join if notification insertion fails", async () => {
+    results([service], [{user_id:5}], [queue], [], [], {insertId:20}, {affectedRows:1}, []);
+    db.execute.mockRejectedValueOnce(new Error("Notification insert failed"));
+    const r = await request(app).post("/api/queues/join").send({userEmail:"test@example.com",serviceId:1});
+    expect(r.status).toBe(500);
+    expect(connection.rollback).toHaveBeenCalledTimes(1);
+    expect(connection.commit).not.toHaveBeenCalled();
+    expect(connection.release).toHaveBeenCalledTimes(1);
+  });
+  test.each(["leave", "next"])("rolls back %s if history fails", async action => {
+    results([service], [queue], [waiting(1,1)], {affectedRows:1});
+    db.execute.mockRejectedValueOnce(new Error("History write failed"));
+    const r = action === "leave"
+      ? await request(app).delete("/api/queues/1/leave").send({userEmail:"student1@example.com"})
+      : await request(app).post("/api/queues/1/next");
+    expect(r.status).toBe(500);
+    expect(connection.rollback).toHaveBeenCalledTimes(1);
+    expect(connection.commit).not.toHaveBeenCalled();
+    expect(connection.release).toHaveBeenCalledTimes(1);
+  });
+  test("releases its connection on a duplicate membership validation exit", async () => {
+    results([service], [{user_id:5}], [queue], [{entry_id:1}]);
+    const r = await request(app).post("/api/queues/join").send({userEmail:"test@example.com",serviceId:1});
+    expect(r.status).toBe(409);
+    expect(connection.rollback).toHaveBeenCalledTimes(1);
+    expect(connection.release).toHaveBeenCalledTimes(1);
+    expect(connection.commit).not.toHaveBeenCalled();
+  });
+  test("returns controlled failure if a connection cannot be acquired", async () => {
+    db.getConnection.mockRejectedValueOnce(new Error("Pool unavailable"));
+    const r = await request(app).post("/api/queues/join").send({userEmail:"test@example.com",serviceId:1});
+    expect(r.status).toBe(500);
+    expect(connection.release).not.toHaveBeenCalled();
   });
 });

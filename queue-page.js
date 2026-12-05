@@ -128,7 +128,7 @@ queueForm.addEventListener("submit", async (event) => {
       }),
     });
 
-    sessionStorage.setItem("queuesmart-email", email);
+
 
     const services = await loadServices();
 
@@ -187,10 +187,10 @@ emailInput.addEventListener("change", async () => {
 });
 
 (async () => {
-  emailInput.value =
-    sessionStorage.getItem("queuesmart-email") || "";
-
   try {
+    const {user} = await queueRequest("/api/user");
+    emailInput.value = user.email;
+    emailInput.readOnly = true;
     await loadServices();
     await loadCurrentQueue();
     await refreshWait();
